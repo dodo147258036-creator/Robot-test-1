@@ -1,0 +1,1045 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>ميني روبوت v17</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{width:100%;height:100%;background:#000;color:#bceeff;overflow:hidden;font-family:system-ui,sans-serif;user-select:none}
+canvas{display:block;width:100%;height:100%}
+#vid{position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;top:0;left:0}
+#errBar{position:fixed;bottom:12px;left:12px;right:12px;background:rgba(120,20,20,0.88);color:#fff;font-size:12px;padding:8px 10px;border-radius:10px;display:none;z-index:20;text-align:center;direction:ltr}
+</style>
+</head>
+<body>
+<video id="vid" autoplay playsinline muted></video>
+<canvas id="c"></canvas>
+<div id="errBar"></div>
+<script>
+// @ts-nocheck
+(function(){
+  const GEMINI_API_KEY = "AQ.Ab8RN6Kr_ukqvEZ4_E9U74NH6aKe6Tq3UTJGI0CfqNWUY02B6g";
+  const GEMINI_MODEL = "gemini-flash-latest";
+  const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+
+  const IDLE_TIMEOUT_MS = 4 * 60 * 1000;
+  const STORAGE_KEY = "mini_robot_memory_v1";
+
+  const c = document.getElementById('c');
+  const ctx = c ? c.getContext('2d') : null;
+  const vid = document.getElementById('vid');
+  const errBar = document.getElementById('errBar');
+  if (!c || !ctx) return;
+
+  function showErr(msg){
+    if (!errBar) return;
+    errBar.textContent = msg;
+    errBar.style.display = 'block';
+    setTimeout(() => { errBar.style.display = 'none'; }, 7000);
+  }
+
+  const COL = '#45b8f5';
+  const VOICE_LEVELS = {
+    whisper: {mouthScale:0.45, speed:9.5, baseOpen:0.04, pitch:0.72, rate:0.9,  volume:0.45},
+    normal:  {mouthScale:1.0,  speed:9.5, baseOpen:0.08, pitch:0.82, rate:1.0,  volume:0.9},
+    shout:   {mouthScale:1.75, speed:9.5, baseOpen:0.16, pitch:0.95, rate:1.1,  volume:1.0}
+  };
+  const TARGETS = {
+    normal:    {w:1.0,  h:1.0,  tilt:0,     squish:0,     arch:0, heart:0, smile:0,    party:0},
+    happy:     {w:1.15, h:0.96, tilt:0,     squish:0.06,  arch:0, heart:0, smile:1,    party:0},
+    sad:       {w:1.0,  h:0.86, tilt:-0.24, squish:0.12,  arch:0, heart:0, smile:-0.4, party:0},
+    angry:     {w:1.06, h:0.84, tilt:0.30,  squish:0.18,  arch:0, heart:0, smile:-0.2, party:0},
+    love:      {w:1.08, h:1.0,  tilt:0,     squish:0,     arch:0, heart:1, smile:0.85, party:0},
+    surprised: {w:1.18, h:1.22, tilt:0,     squish:-0.15, arch:0, heart:0, smile:0,    party:0},
+    scared:    {w:0.86, h:0.92, tilt:-0.18, squish:0.22,  arch:0, heart:0, smile:-0.3, party:0},
+    celebrate: {w:1.16, h:1.04, tilt:0,     squish:0.05,  arch:0, heart:0, smile:1,    party:1}
+  };
+
+  const GRAM_SONGS = [
+    { name: 'melody-1', tempo: 0.26, notes: [261.63, 329.63, 392.00, 523.25, 493.88, 392.00, 329.63, 293.66, 261.63, 349.23, 440.00, 523.25, 440.00, 349.23, 293.66, 261.63] },
+    { name: 'melody-2', tempo: 0.24, notes: [587.33, 523.25, 440.00, 392.00, 440.00, 587.33, 659.25, 587.33, 440.00, 392.00, 329.63, 392.00, 440.00, 392.00, 329.63, 293.66] },
+    { name: 'melody-3', tempo: 0.28, notes: [293.66, 349.23, 440.00, 466.16, 440.00, 349.23, 293.66, 220.00, 293.66, 392.00, 440.00, 587.33, 466.16, 440.00, 349.23, 293.66] },
+    { name: 'melody-4', tempo: 0.25, notes: [659.25, 587.33, 523.25, 587.33, 659.25, 783.99, 659.25, 523.25, 440.00, 523.25, 659.25, 587.33, 523.25, 440.00, 392.00, 329.63] },
+    { name: 'melody-5', tempo: 0.27, notes: [220.00, 261.63, 329.63, 392.00, 329.63, 261.63, 220.00, 196.00, 220.00, 293.66, 392.00, 440.00, 392.00, 329.63, 261.63, 220.00] },
+    { name: 'melody-6', tempo: 0.26, notes: [392.00, 493.88, 587.33, 783.99, 659.25, 587.33, 493.88, 392.00, 440.00, 523.25, 659.25, 523.25, 440.00, 392.00, 329.63, 392.00] }
+  ];
+
+  function loadMemory(){
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw){
+        const p = JSON.parse(raw);
+        if (p && typeof p === 'object'){
+          return {
+            robotName: typeof p.robotName === 'string' ? p.robotName : "",
+            primaryUserName: typeof p.primaryUserName === 'string' ? p.primaryUserName : "",
+            knownPeople: Array.isArray(p.knownPeople) ? p.knownPeople : [],
+            notes: Array.isArray(p.notes) ? p.notes : []
+          };
+        }
+      }
+    } catch(e){}
+    return { robotName: "", primaryUserName: "", knownPeople: [], notes: [] };
+  }
+
+  let memory = loadMemory();
+  function saveMemory(){
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(memory)); } catch(e){}
+  }
+
+  let mood = 'normal', voiceLevel = 'normal', cur = Object.assign({}, TARGETS.normal);
+  let blink = 1, closedEyes = false, closedAmt = 0;
+  let speaking = false, mouth = 0.08;
+  let gAlpha = 0, gTarget = 0, sgAlpha = 0, sgTarget = 0, hatAlpha = 0, hatTarget = 0;
+  let teaAlpha = 0, teaTarget = 0, tAlpha = 0, tTarget = 0, time = 0;
+  let bookAlpha = 0, bookTarget = 0, bookOpen = 0, bookTimer = null;
+  let gramAlpha = 0, gramTarget = 0, gramPlaying = false, vinylAngle = 0, gramTimer = null, gramBeat = 0;
+  let recentSongIdx = [];
+  let audioCtx = null, musicNotes = [];
+  let chemActive = false, boomFlash = 0, sparks = [];
+
+  let conversationActive = false;
+  let lastInteractionAt = 0;
+  let idleTimer = null;
+  let lastIdleActionAt = 0;
+  let chatHistory = [];
+  let busyRequest = false;
+  let isSleepingNight = false;
+  let permissionsInitialized = false;
+  let stream = null;
+  let lastSpokenText = "";
+  let lastSpokenAt = 0;
+
+  function lerp(a,b,k){ return a + (b - a) * k; }
+
+    function isNightSleepWindow(){
+    return false;
+  }
+
+  function applySleepStateIfNeeded(){
+    const night = isNightSleepWindow();
+    if (night){
+      isSleepingNight = true;
+      conversationActive = false;
+      stopRecognizer();
+      clearTimeout(idleTimer);
+      stopGramophone();
+      chemActive = false;
+      bookTarget = 0;
+      mood = 'normal';
+      closedEyes = true;
+      return true;
+    }
+    if (isSleepingNight && !night){
+      isSleepingNight = false;
+      closedEyes = false;
+      mood = 'normal';
+    }
+    return false;
+  }
+
+  function setMood(m){
+    if (isSleepingNight || !TARGETS[m]) return;
+    mood = m;
+  }
+
+  function setVoiceLevel(lvl){
+    if (!VOICE_LEVELS[lvl]) return;
+    voiceLevel = lvl;
+  }
+
+  function triggerReadBook(){
+    if (isSleepingNight) return;
+    if (bookTimer) clearTimeout(bookTimer);
+    bookTarget = 1;
+    bookTimer = setTimeout(() => { bookTarget = 0; bookTimer = null; }, 4500);
+  }
+
+  function pickNextSongIndex(){
+    const maxBlock = Math.min(3, Math.max(0, GRAM_SONGS.length - 1));
+    const blocked = recentSongIdx.slice(-maxBlock);
+    const pool = [];
+    for (let i = 0; i < GRAM_SONGS.length; i++){
+      if (!blocked.includes(i)) pool.push(i);
+    }
+    const chosen = pool.length ? pool[Math.floor(Math.random() * pool.length)] : 0;
+    recentSongIdx.push(chosen);
+    if (recentSongIdx.length > GRAM_SONGS.length) recentSongIdx.shift();
+    return chosen;
+  }
+
+  function playTone(freq, dur){
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!audioCtx) audioCtx = new AC();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+      gain.gain.setValueAtTime(0.001, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.09, audioCtx.currentTime + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0008, audioCtx.currentTime + dur);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start();
+      osc.stop(audioCtx.currentTime + dur + 0.02);
+    } catch(e){}
+  }
+
+  function spawnMusicNote(cx, cy, u){
+    const syms = ['♪', '♫', '♩'];
+    musicNotes.push({
+      x: cx + (Math.random() - 0.3) * 32 * u,
+      y: cy - 28 * u,
+      vx: (12 + Math.random() * 24) * u,
+      vy: (-26 - Math.random() * 18) * u,
+      sym: syms[Math.floor(Math.random() * syms.length)],
+      size: (15 + Math.random() * 6) * u,
+      alpha: 1,
+      phase: Math.random() * 6.28
+    });
+  }
+
+  function stopGramophone(){
+    gramPlaying = false;
+    gramTarget = 0;
+    if (gramTimer){ clearTimeout(gramTimer); gramTimer = null; }
+  }
+
+  function triggerGramophone(){
+    if (isSleepingNight) return;
+    if (gramPlaying){ stopGramophone(); return; }
+    const idx = pickNextSongIndex();
+    const song = GRAM_SONGS[idx];
+    gramPlaying = true;
+    gramTarget = 1;
+    gramBeat = 0;
+
+    let step = 0;
+    function nextStep(){
+      if (!gramPlaying || isSleepingNight){ stopGramophone(); return; }
+      const freq = song.notes[step % song.notes.length];
+      playTone(freq, song.tempo * 0.9);
+      gramBeat = 1;
+      const u = Math.max(0.95, Math.min((window.innerWidth || 360) / 320, (window.innerHeight || 640) / 460));
+      spawnMusicNote((window.innerWidth || 360) / 2 + 56 * u, (window.innerHeight || 640) * 0.44 + 44 * u, u);
+      step++;
+      if (step >= song.notes.length){
+        gramTimer = setTimeout(() => { stopGramophone(); }, Math.round(song.tempo * 1000));
+        return;
+      }
+      gramTimer = setTimeout(nextStep, Math.round(song.tempo * 1000));
+    }
+    nextStep();
+  }
+
+  function resize(){
+    try {
+      const w = Math.max(200, window.innerWidth || 360);
+      const h = Math.max(200, window.innerHeight || 640);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      c.width = Math.floor(w * dpr);
+      c.height = Math.floor(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    } catch(e){}
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function rrect(x, y, w, h, r){
+    const rad = Math.max(0, Math.min(r, w / 2, h / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.lineTo(x + w - rad, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+    ctx.lineTo(x + w, y + h - rad);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+    ctx.lineTo(x + rad, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+    ctx.lineTo(x, y + rad);
+    ctx.quadraticCurveTo(x, y, x + rad, y);
+    ctx.closePath();
+  }
+
+  function drawCleanHeart(cx, cy, size, bFactor){
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(size, size * Math.max(0.06, bFactor));
+    ctx.fillStyle = COL;
+    ctx.beginPath();
+    ctx.moveTo(0, 22);
+    ctx.bezierCurveTo(-36, 0, -38, -32, -16, -34);
+    ctx.bezierCurveTo(-5, -35, 0, -25, 0, -18);
+    ctx.bezierCurveTo(0, -25, 5, -35, 16, -34);
+    ctx.bezierCurveTo(38, -32, 36, 0, 0, 22);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawCelebrationSparks(cx, cy, u, partyFactor){
+    if (partyFactor <= 0.02) return;
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, partyFactor);
+    ctx.fillStyle = '#9be4ff';
+    const spots = [{dx:-135,dy:-82,p:0},{dx:135,dy:-82,p:1.5},{dx:-120,dy:52,p:3},{dx:120,dy:52,p:4.5},{dx:0,dy:-115,p:2.2}];
+    for (const s of spots){
+      const pulse = 0.55 + 0.45 * Math.sin(time * 7 + s.p);
+      ctx.beginPath();
+      ctx.arc(cx + s.dx * u, cy + s.dy * u - Math.sin(time * 4 + s.p) * 5 * u, 4.5 * u * pulse * partyFactor, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawRobotEye(cx, cy, baseW, baseH, isRight, scanX, scanY){
+    const eyeOpenFactor = Math.max(0.06, blink * (1 - closedAmt * 0.94));
+    const dir = isRight ? -1 : 1;
+    if (cur.heart > 0.55){
+      drawCleanHeart(cx + scanX, cy + scanY, (baseW / 54) * (0.75 + (cur.heart - 0.55) * 0.6), eyeOpenFactor);
+      return;
+    }
+    const w = baseW * cur.w;
+    const h = baseH * cur.h * eyeOpenFactor * (1 - cur.squish * 0.25);
+    ctx.save();
+    ctx.translate(cx + scanX, cy + scanY);
+    if (cur.arch > 0.5){
+      ctx.strokeStyle = COL;
+      ctx.lineWidth = Math.max(10, w * 0.24);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(0, h * Math.max(0.35, eyeOpenFactor) * 0.35, w * 0.48, Math.PI * 1.08, Math.PI * 1.92);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+    ctx.rotate(cur.tilt * dir);
+    ctx.transform(1, cur.squish * 0.22 * dir, 0, 1, 0, 0);
+    ctx.fillStyle = COL;
+    rrect(-w / 2, -h / 2, w, h, Math.min(w, h) * 0.38);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawSmallMouth(cx, cy, u){
+    const vl = VOICE_LEVELS[voiceLevel] || VOICE_LEVELS.normal;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.fillStyle = COL;
+    const amp = mouth * vl.mouthScale;
+    const w = (10 + amp * 5.5) * u;
+    const h = (3.5 + amp * 11) * u;
+    if (cur.smile > 0.35){
+      ctx.beginPath();
+      ctx.moveTo(-w * 1.05, -h * 0.2);
+      ctx.quadraticCurveTo(0, h * 1.45, w * 1.05, -h * 0.2);
+      ctx.quadraticCurveTo(0, h * 0.35, -w * 1.05, -h * 0.2);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      rrect(-w * 0.72, -h * 0.5, w * 1.44, Math.max(4 * u, h), Math.max(2 * u, h * 0.5));
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawHat(cx, topY, u, alpha){
+    if (alpha <= 0.01) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(cx, topY - (1 - alpha) * 14 * u);
+    ctx.fillStyle = COL;
+    ctx.strokeStyle = '#9be4ff';
+    ctx.lineWidth = Math.max(2.5, 3.2 * u);
+    ctx.beginPath();
+    ctx.moveTo(-48 * u, 0);
+    ctx.bezierCurveTo(-50 * u, -42 * u, 50 * u, -42 * u, 48 * u, 0);
+    ctx.closePath();
+    ctx.fill();
+    rrect(-74 * u, -4 * u, 148 * u, 11 * u, 5.5 * u);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-45 * u, -6 * u);
+    ctx.lineTo(45 * u, -6 * u);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawSunGlasses(lx, rx, ey, u, alpha){
+    if (alpha <= 0.01) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    const lw = 96 * u, lh = 72 * u, rad = 18 * u;
+    ctx.fillStyle = 'rgba(12, 48, 82, 0.52)';
+    ctx.strokeStyle = '#9be4ff';
+    ctx.lineWidth = Math.max(3.5, 4.5 * u);
+    rrect(lx - lw / 2, ey - lh / 2, lw, lh, rad); ctx.fill(); ctx.stroke();
+    rrect(rx - lw / 2, ey - lh / 2, lw, lh, rad); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(lx + lw / 2, ey - 4 * u); ctx.lineTo(rx - lw / 2, ey - 4 * u); ctx.stroke();
+    ctx.fillStyle = 'rgba(186, 238, 255, 0.22)';
+    for (const x of [lx, rx]){
+      ctx.beginPath();
+      ctx.moveTo(x - lw * 0.28, ey - lh * 0.35);
+      ctx.lineTo(x - lw * 0.04, ey - lh * 0.35);
+      ctx.lineTo(x - lw * 0.22, ey + lh * 0.35);
+      ctx.lineTo(x - lw * 0.42, ey + lh * 0.35);
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawTeaCup(cx, topY, u, alpha){
+    if (alpha <= 0.01) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(cx, topY + (1 - alpha) * 12 * u);
+    ctx.fillStyle = COL;
+    rrect(-22 * u, 0, 44 * u, 30 * u, 7 * u); ctx.fill();
+    ctx.strokeStyle = COL;
+    ctx.lineWidth = Math.max(3, 3.8 * u);
+    ctx.beginPath(); ctx.arc(22 * u, 15 * u, 8 * u, -Math.PI * 0.5, Math.PI * 0.5); ctx.stroke();
+    ctx.strokeStyle = 'rgba(155, 228, 255, 0.75)';
+    ctx.lineWidth = Math.max(2, 2.5 * u);
+    ctx.lineCap = 'round';
+    for (let i = -1; i <= 1; i++){
+      const sx = i * 10 * u, wave = Math.sin(time * 5 + i) * 3.5 * u;
+      ctx.beginPath(); ctx.moveTo(sx, -5 * u); ctx.quadraticCurveTo(sx + wave, -15 * u, sx - wave, -25 * u); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawBook(cx, topY, u, alpha, openAmt){
+    if (alpha <= 0.01) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(cx, topY + (1 - alpha) * 16 * u);
+
+    const pageW = (6 + 44 * openAmt) * u;
+    const bookH = 52 * u;
+
+    ctx.fillStyle = '#0c3559';
+    ctx.strokeStyle = '#9be4ff';
+    ctx.lineWidth = Math.max(2.5, 3 * u);
+    rrect(-pageW - 4 * u, -2 * u, (pageW + 4 * u) * 2, bookH + 4 * u, 6 * u);
+    ctx.fill();
+    ctx.stroke();
+
+    if (openAmt > 0.15){
+      ctx.fillStyle = '#124a78';
+      rrect(-pageW, 0, pageW - 1.5 * u, bookH, 4 * u); ctx.fill();
+      rrect(1.5 * u, 0, pageW - 1.5 * u, bookH, 4 * u); ctx.fill();
+
+      ctx.strokeStyle = 'rgba(186, 238, 255, 0.65)';
+      ctx.lineWidth = Math.max(1.8, 2.2 * u);
+      ctx.lineCap = 'round';
+      const lineW = Math.max(4 * u, pageW - 14 * u);
+      for (let row = 0; row < 4; row++){
+        const ly = (11 + row * 10) * u;
+        ctx.beginPath(); ctx.moveTo(-pageW + 7 * u, ly); ctx.lineTo(-pageW + 7 * u + lineW, ly); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(7 * u, ly); ctx.lineTo(7 * u + lineW, ly); ctx.stroke();
+      }
+    }
+
+    ctx.strokeStyle = '#45b8f5';
+    ctx.lineWidth = Math.max(3, 3.5 * u);
+    ctx.beginPath(); ctx.moveTo(0, -2 * u); ctx.lineTo(0, bookH + 2 * u); ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawGramophone(cx, topY, u, alpha){
+    if (alpha <= 0.01) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(cx, topY + (1 - alpha) * 18 * u);
+
+    ctx.fillStyle = '#0e3a60';
+    ctx.strokeStyle = '#9be4ff';
+    ctx.lineWidth = Math.max(2.4, 3 * u);
+    rrect(-46 * u, 16 * u, 92 * u, 24 * u, 6 * u);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.save();
+    ctx.translate(-12 * u, 15 * u);
+    ctx.scale(1, 0.28);
+    ctx.rotate(vinylAngle);
+    ctx.fillStyle = '#182430';
+    ctx.strokeStyle = '#45b8f5';
+    ctx.lineWidth = Math.max(2, 2.5 * u);
+    ctx.beginPath(); ctx.arc(0, 0, 32 * u, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = 'rgba(155, 228, 255, 0.35)';
+    ctx.beginPath(); ctx.arc(0, 0, 20 * u, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = '#45b8f5';
+    ctx.beginPath(); ctx.arc(0, 0, 8 * u, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+
+    ctx.strokeStyle = '#9be4ff';
+    ctx.lineWidth = Math.max(2.2, 2.8 * u);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(28 * u, 16 * u);
+    ctx.lineTo(14 * u, 2 * u);
+    ctx.lineTo(-4 * u, 13 * u);
+    ctx.stroke();
+
+    const hornPulse = 1 + gramBeat * 0.08;
+    ctx.save();
+    ctx.translate(22 * u, 12 * u);
+    ctx.scale(hornPulse, hornPulse);
+    ctx.fillStyle = '#134e7e';
+    ctx.strokeStyle = '#9be4ff';
+    ctx.lineWidth = Math.max(2.5, 3 * u);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(6 * u, -26 * u, 36 * u, -42 * u);
+    ctx.lineTo(44 * u, -16 * u);
+    ctx.quadraticCurveTo(18 * u, -10 * u, 0, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#071d30';
+    ctx.beginPath();
+    ctx.ellipse(40 * u, -29 * u, 6 * u, 13 * u, -0.35, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  function drawMusicNotes(u){
+    if (!musicNotes.length) return;
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let i = musicNotes.length - 1; i >= 0; i--){
+      const n = musicNotes[i];
+      n.x += n.vx * 0.025;
+      n.y += n.vy * 0.025;
+      n.alpha -= 0.016;
+      if (n.alpha <= 0){ musicNotes.splice(i, 1); continue; }
+      ctx.globalAlpha = Math.max(0, n.alpha);
+      ctx.fillStyle = '#9be4ff';
+      ctx.font = 'bold ' + Math.round(n.size) + 'px system-ui,sans-serif';
+      ctx.fillText(n.sym, n.x + Math.sin(time * 6 + n.phase) * 5 * u, n.y);
+    }
+    ctx.restore();
+  }
+
+  function spawnExplosionSparks(cx, cy, u){
+    sparks = [];
+    for (let i = 0; i < 36; i++){
+      const ang = (Math.PI * 2 * i) / 36 + (Math.random() - 0.5) * 0.25;
+      const spd = (2.5 + Math.random() * 6.5) * u;
+      sparks.push({x:cx, y:cy, vx:Math.cos(ang)*spd, vy:Math.sin(ang)*spd - 1.5*u, r:(3+Math.random()*4.5)*u, life:1, decay:0.02+Math.random()*0.025});
+    }
+  }
+
+  function triggerChemExplosion(){
+    if (isSleepingNight) return;
+    chemActive = true;
+    setMood('surprised');
+    setTimeout(() => {
+      if (!chemActive || isSleepingNight){ chemActive = false; return; }
+      boomFlash = 1;
+      chemActive = false;
+      setMood('scared');
+      const u = Math.max(0.95, Math.min((window.innerWidth || 360) / 320, (window.innerHeight || 640) / 460));
+      spawnExplosionSparks((window.innerWidth || 360) / 2, (window.innerHeight || 640) * 0.48, u);
+    }, 1800);
+  }
+
+  function drawChemAndExplosion(cx, cy, u){
+    if (chemActive){
+      ctx.save();
+      ctx.translate(cx + 88 * u + Math.sin(time * 36) * 2.2 * u, cy + 52 * u);
+      ctx.strokeStyle = '#9be4ff';
+      ctx.lineWidth = Math.max(2.5, 3 * u);
+      ctx.beginPath();
+      ctx.moveTo(-8*u, -24*u); ctx.lineTo(8*u, -24*u); ctx.lineTo(22*u, 14*u);
+      ctx.quadraticCurveTo(24*u, 22*u, 14*u, 22*u); ctx.lineTo(-14*u, 22*u);
+      ctx.quadraticCurveTo(-24*u, 22*u, -22*u, 14*u); ctx.closePath(); ctx.stroke();
+      ctx.fillStyle = 'rgba(69, 184, 245, 0.65)';
+      ctx.beginPath();
+      ctx.moveTo(-16*u, 2*u); ctx.lineTo(16*u, 2*u); ctx.lineTo(20*u, 14*u);
+      ctx.quadraticCurveTo(21*u, 20*u, 13*u, 20*u); ctx.lineTo(-13*u, 20*u);
+      ctx.quadraticCurveTo(-21*u, 20*u, -20*u, 14*u); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#bae6fd';
+      for (let i = 0; i < 6; i++){
+        const prog = ((time * 2.4 + i * 0.25) % 1);
+        ctx.beginPath(); ctx.arc(Math.sin(i * 2.1 + time * 8) * 10 * u, (4 - prog * 34) * u, (2 + prog * 2.5) * u, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+    if (boomFlash > 0.01){
+      ctx.save();
+      ctx.globalAlpha = Math.min(0.65, boomFlash * 0.65);
+      ctx.fillStyle = '#7dd3fc';
+      ctx.fillRect(0, 0, window.innerWidth || 360, window.innerHeight || 640);
+      ctx.restore();
+      boomFlash = lerp(boomFlash, 0, 0.14);
+    }
+    if (sparks.length > 0){
+      ctx.save();
+      for (let i = sparks.length - 1; i >= 0; i--){
+        const p = sparks[i];
+        p.x += p.vx; p.y += p.vy; p.vy += 0.14 * u; p.life -= p.decay;
+        if (p.life <= 0){ sparks.splice(i, 1); continue; }
+        ctx.globalAlpha = Math.max(0, p.life);
+        ctx.fillStyle = i % 2 === 0 ? '#38bdf8' : '#e0f2fe';
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.r * p.life, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawAcc(lx, rx, ey, my, u){
+    drawHat((lx + rx) / 2, ey - 58 * u, u, hatAlpha);
+    if (gAlpha > 0.01){
+      ctx.save(); ctx.globalAlpha = gAlpha; ctx.strokeStyle = '#9be4ff'; ctx.lineWidth = Math.max(3.5, 4.5 * u);
+      const lw = 92 * u, lh = 74 * u, rad = 18 * u;
+      rrect(lx - lw/2, ey - lh/2, lw, lh, rad); ctx.stroke();
+      rrect(rx - lw/2, ey - lh/2, lw, lh, rad); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(lx + lw/2, ey); ctx.lineTo(rx - lw/2, ey); ctx.stroke();
+      ctx.restore();
+    }
+    drawSunGlasses(lx, rx, ey, u, sgAlpha);
+    if (tAlpha > 0.01){
+      ctx.save(); ctx.globalAlpha = tAlpha; ctx.translate((lx + rx) / 2, my + 26 * u); ctx.fillStyle = COL;
+      ctx.beginPath(); ctx.moveTo(-10*u,0); ctx.lineTo(10*u,0); ctx.lineTo(6*u,12*u); ctx.lineTo(-6*u,12*u); ctx.closePath(); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(-6*u,15*u); ctx.lineTo(6*u,15*u); ctx.lineTo(14*u,44*u); ctx.lineTo(0,56*u); ctx.lineTo(-14*u,44*u); ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
+    drawTeaCup((lx + rx) / 2, my + (tAlpha > 0.4 ? 92 * u : 34 * u), u, teaAlpha);
+    drawBook((lx + rx) / 2, my + 26 * u, u, bookAlpha, bookOpen);
+    drawGramophone((lx + rx) / 2, my + 24 * u, u, gramAlpha);
+    drawMusicNotes(u);
+  }
+
+  function runIdleActivity(){
+    if (isSleepingNight || conversationActive || speaking || busyRequest) return;
+    const now = Date.now();
+    if (now - lastIdleActionAt < 25000) return;
+    lastIdleActionAt = now;
+
+    const friendlyMoods = ['normal', 'happy', 'love', 'celebrate'];
+    setMood(friendlyMoods[Math.floor(Math.random() * friendlyMoods.length)]);
+    closedEyes = false;
+
+    const actRoll = Math.random();
+    if (actRoll < 0.25 && !gramPlaying){
+      triggerGramophone();
+    } else if (actRoll < 0.50){
+      triggerReadBook();
+    } else if (actRoll < 0.70){
+      triggerChemExplosion();
+    } else {
+      gTarget = Math.random() < 0.5 ? 1 : 0;
+      hatTarget = Math.random() < 0.35 ? 1 : 0;
+      teaTarget = Math.random() < 0.35 ? 1 : 0;
+    }
+
+    const durationMs = 22000 + Math.floor(Math.random() * 20000);
+    setTimeout(() => {
+      if (!conversationActive && !isSleepingNight){
+        setMood('normal');
+        gTarget = 0; sgTarget = 0; hatTarget = 0; teaTarget = 0; tTarget = 0;
+      }
+    }, durationMs);
+  }
+
+  function loop(){
+    try {
+      const w = Math.max(200, window.innerWidth || 360);
+      const h = Math.max(200, window.innerHeight || 640);
+      ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h);
+      time += 0.032;
+
+      if (Math.floor(time * 30) % 90 === 0) applySleepStateIfNeeded();
+
+      if (conversationActive && !isSleepingNight && Date.now() - lastInteractionAt >= IDLE_TIMEOUT_MS){
+        conversationActive = false;
+        setMood('normal');
+        closedEyes = false;
+      }
+
+      if (!conversationActive && !isSleepingNight){
+        runIdleActivity();
+      }
+
+      const tg = TARGETS[mood] || TARGETS.normal;
+      for (const k in cur) cur[k] = lerp(cur[k], tg[k], 0.14);
+      closedAmt = lerp(closedAmt, closedEyes ? 1 : 0, 0.22);
+      gAlpha = lerp(gAlpha, gTarget, 0.16); sgAlpha = lerp(sgAlpha, sgTarget, 0.16);
+      hatAlpha = lerp(hatAlpha, hatTarget, 0.16); teaAlpha = lerp(teaAlpha, teaTarget, 0.16); tAlpha = lerp(tAlpha, tTarget, 0.16);
+      bookAlpha = lerp(bookAlpha, bookTarget, 0.16);
+      bookOpen = lerp(bookOpen, bookTarget, 0.18);
+      gramAlpha = lerp(gramAlpha, gramTarget, 0.16);
+      if (gramPlaying) vinylAngle += 0.12;
+      gramBeat = lerp(gramBeat, 0, 0.18);
+
+      const vl = VOICE_LEVELS[voiceLevel] || VOICE_LEVELS.normal;
+      const tm = speaking ? vl.baseOpen + Math.abs(Math.sin(time * vl.speed)) * 0.52 + Math.abs(Math.cos(time * (vl.speed * 1.55))) * 0.24 : vl.baseOpen;
+      mouth = lerp(mouth, tm, 0.34);
+
+      const u = Math.max(0.95, Math.min(w / 320, h / 460));
+      const cx = w / 2, cy = h * 0.44, sp = 78 * u, ey = cy - 22 * u, my = cy + 46 * u;
+      const scanX = bookOpen > 0.25 ? Math.sin(time * 4.5) * 9 * u * bookOpen : 0;
+      const scanY = bookOpen > 0.25 ? 8 * u * bookOpen : 0;
+
+      drawCelebrationSparks(cx, cy, u, cur.party);
+      drawRobotEye(cx - sp, ey, 78 * u, 96 * u, false, scanX, scanY);
+      drawRobotEye(cx + sp, ey, 78 * u, 96 * u, true, scanX, scanY);
+      drawSmallMouth(cx, my, u);
+      drawAcc(cx - sp, cx + sp, ey, my, u);
+      drawChemAndExplosion(cx, cy, u);
+    } catch (err) {}
+    requestAnimationFrame(loop);
+  }
+
+  function blinkOnce(cb){
+    if (isSleepingNight || closedEyes) return;
+    const seq = [0.65, 0.2, 0.05, 0.5, 1];
+    let i = 0;
+    const iv = setInterval(() => {
+      if (isSleepingNight || closedEyes){ clearInterval(iv); return; }
+      blink = seq[i++];
+      if (i >= seq.length){ clearInterval(iv); blink = 1; if (cb) setTimeout(cb, 110); }
+    }, 24);
+  }
+  (function nextBlink(){
+    setTimeout(() => {
+      const dbl = Math.random() < 0.2;
+      blinkOnce(() => { if (dbl) blinkOnce(); });
+      nextBlink();
+    }, 2500 + Math.random() * 3500);
+  })();
+
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let rec = null, recActive = false;
+
+  function stopRecognizer(){
+    recActive = false;
+    if (rec){
+      try { rec.abort(); } catch(e){ try { rec.stop(); } catch(e2){} }
+    }
+  }
+
+  function ensureRecognizer(){
+    if (!SR || rec) return;
+    rec = new SR();
+    rec.lang = 'ar-EG';
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+
+    rec.onstart = () => { recActive = true; };
+
+    rec.onresult = e => {
+      recActive = false;
+      const t = (e && e.results && e.results[0] && e.results[0][0] && e.results[0][0].transcript || '').trim();
+      if (!t || speaking || busyRequest) return;
+      const now = Date.now();
+      if (normalizeArabic(t) === normalizeArabic(lastSpokenText) && now - lastSpokenAt < 6000) return;
+      handleSpokenText(t);
+    };
+
+    rec.onend = () => { recActive = false; };
+    rec.onerror = ev => {
+      recActive = false;
+      if (ev && ev.error === 'not-allowed'){
+        showErr('Mic permission denied');
+      }
+    };
+  }
+
+  function startRecognizerOnce(){
+    if (!SR || isSleepingNight || speaking || busyRequest || recActive) return;
+    ensureRecognizer();
+    try { rec.start(); } catch(e){}
+  }
+
+  function pickMaleOrDeepVoice(){
+    if (!('speechSynthesis' in window)) return null;
+    const voices = window.speechSynthesis.getVoices() || [];
+    const arVoices = voices.filter(v => (v.lang || '').toLowerCase().startsWith('ar'));
+    const maleHints = ['male', 'tarik', 'tariq', 'hamed', 'naayef', 'maged', 'amr', 'omar', 'ahmed'];
+    const maleMatch = arVoices.find(v => maleHints.some(h => (v.name || '').toLowerCase().includes(h)));
+    return maleMatch || arVoices[0] || null;
+  }
+
+  function say(txt, onDone){
+    if (isSleepingNight){ if (onDone) onDone(); return; }
+    lastSpokenText = txt;
+    lastSpokenAt = Date.now();
+    stopRecognizer();
+
+    const vl = VOICE_LEVELS[voiceLevel] || VOICE_LEVELS.normal;
+    if (!('speechSynthesis' in window)){
+      speaking = true;
+      setTimeout(() => { speaking = false; if (onDone) onDone(); }, 1600);
+      return;
+    }
+
+    try { window.speechSynthesis.cancel(); } catch(e){}
+    const u = new SpeechSynthesisUtterance(txt);
+    const chosenVoice = pickMaleOrDeepVoice();
+    if (chosenVoice) u.voice = chosenVoice;
+    u.lang = 'ar-EG';
+    u.pitch = vl.pitch;
+    u.rate = vl.rate;
+    u.volume = vl.volume;
+
+    let finished = false;
+    const finishSpeak = () => {
+      if (finished) return;
+      finished = true;
+      speaking = false;
+      if (onDone) onDone();
+    };
+
+    u.onstart = () => { speaking = true; stopRecognizer(); };
+    u.onend = u.onerror = finishSpeak;
+    setTimeout(finishSpeak, Math.max(2200, txt.length * 95));
+    try { window.speechSynthesis.speak(u); } catch(e){ finishSpeak(); }
+  }
+
+  function captureCameraFrameBase64(){
+    try {
+      if (!stream || !vid || !vid.videoWidth || !vid.videoHeight) return null;
+      const cap = document.createElement('canvas');
+      cap.width = 320;
+      cap.height = 240;
+      const cctx = cap.getContext('2d');
+      cctx.drawImage(vid, 0, 0, cap.width, cap.height);
+      const dataUrl = cap.toDataURL('image/jpeg', 0.65);
+      return dataUrl.split(',')[1] || null;
+    } catch(e){ return null; }
+  }
+
+  function wantsCameraVision(text){
+    const q = (text || '').toLowerCase();
+    const keywords = [
+      'شايف', 'شوف', 'بص', 'كاميرا', 'قدامك', 'ايه ده', 'إيه ده', 'ما هذا', 'من هذا',
+      'مين ده', 'مين اللي', 'وشي', 'وجهي', 'ملابسي', 'لابي', 'مكتبي', 'في ايدي', 'في إيدي',
+      'تعرف عليا', 'تتعرف عليا', 'احفظ وشي', 'سجل وشي', 'ده مين'
+    ];
+    return keywords.some(k => q.includes(k));
+  }
+
+  function normalizeArabic(s){
+    return (s || '').toLowerCase().replace(/[ًٌٍَُِّْـ]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').trim();
+  }
+
+  function isCallingRobot(transcript){
+    if (!memory.robotName) return false;
+    const nTranscript = normalizeArabic(transcript);
+    const nRobot = normalizeArabic(memory.robotName);
+    return nRobot.length > 0 && nTranscript.includes(nRobot);
+  }
+
+  function touchSession(){
+    lastInteractionAt = Date.now();
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      if (conversationActive){
+        conversationActive = false;
+        setMood('normal');
+        closedEyes = false;
+      }
+    }, IDLE_TIMEOUT_MS);
+  }
+
+  async function askGemini(userText, needVision){
+    if (isSleepingNight || busyRequest) return;
+    busyRequest = true;
+    stopRecognizer();
+    touchSession();
+
+    const imgBase64 = needVision ? captureCameraFrameBase64() : null;
+    const peopleSummary = (memory.knownPeople || []).map(p => `${p.name}${p.note ? ' (' + p.note + ')' : ''}`).join('، ');
+
+    const systemInstruction = `
+أنت روبوت صوتي سريع ومختصر.
+الذاكرة:
+- اسمك: "${memory.robotName || 'غير محدد'}"
+- المستخدم: "${memory.primaryUserName || 'غير معروف'}"
+- أشخاص: "${peopleSummary || 'لا يوجد'}"
+- ملاحظات: "${(memory.notes || []).slice(-5).join(' | ')}"
+
+قواعد:
+1. اجعل الرد قصيراً جداً (جملة أو جملتين بحد أقصى) وطبيعياً للنطق الصوتي بدون رموز أو نجوم.
+2. لو سماك المستخدم استخرج الاسم في setRobotName. لو قال اسمه أو اسم شخص أو طلب حفظ ملاحظة املأ setUserName أو personName/personNote أو rememberNote.
+3. لو فيه صورة من الكاميرا صفها باختصار شديد.
+4. mood: normal, happy, sad, angry, love, surprised, scared, celebrate.
+5. closedEyes: true/false. voice: whisper, normal, shout.
+6. action: none, gramophone, book, chem, glasses, sunglasses, hat, tie, teacup.
+
+أعد JSON فقط:
+{"reply":"...","mood":"normal","closedEyes":false,"voice":"normal","action":"none","setRobotName":"","setUserName":"","personName":"","personNote":"","rememberNote":""}
+`.trim();
+
+    const parts = [{ text: userText }];
+    if (imgBase64){
+      parts.push({ inlineData: { mimeType: "image/jpeg", data: imgBase64 } });
+    }
+
+    const contents = [
+      ...chatHistory.slice(-4).map(m => ({ role: m.role, parts: [{ text: m.text }] })),
+      { role: "user", parts }
+    ];
+
+    try {
+      const res = await fetch(GEMINI_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": GEMINI_API_KEY
+        },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemInstruction }] },
+          generationConfig: { maxOutputTokens: 220, temperature: 0.6 },
+          contents
+        })
+      });
+
+      const data = await res.json();
+      if (!res.ok || data.error){
+        const detail = data?.error?.message || `HTTP ${res.status}`;
+        showErr(`API Error: ${detail}`);
+        busyRequest = false;
+        say("تعذر الوصول للخدمة الآن.");
+        return;
+      }
+
+      const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      const cleaned = rawText.replace(/```json|```/gi, '').trim();
+
+      let parsed = null;
+      try {
+        const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+        parsed = JSON.parse(jsonMatch ? jsonMatch[0] : cleaned);
+      } catch(e){
+        parsed = { reply: cleaned.replace(/[*#]/g, '').slice(0, 180) || "حاضر، أنا معك." };
+      }
+
+      if (parsed.setRobotName){
+        memory.robotName = parsed.setRobotName.trim();
+        saveMemory();
+      }
+      if (parsed.setUserName){
+        memory.primaryUserName = parsed.setUserName.trim();
+        saveMemory();
+      }
+      if (parsed.personName){
+        const pName = parsed.personName.trim();
+        const existing = memory.knownPeople.find(x => normalizeArabic(x.name) === normalizeArabic(pName));
+        if (existing){
+          if (parsed.personNote) existing.note = parsed.personNote.trim();
+          if (imgBase64) existing.snapshot = imgBase64;
+        } else {
+          memory.knownPeople.push({ name: pName, note: (parsed.personNote || '').trim(), snapshot: imgBase64 || null });
+        }
+        saveMemory();
+      }
+      if (parsed.rememberNote){
+        memory.notes.push(parsed.rememberNote.trim());
+        if (memory.notes.length > 25) memory.notes.shift();
+        saveMemory();
+      }
+
+      if (parsed.voice) setVoiceLevel(parsed.voice);
+      if (parsed.mood) setMood(parsed.mood);
+      closedEyes = Boolean(parsed.closedEyes);
+
+      switch (parsed.action){
+        case 'gramophone': triggerGramophone(); break;
+        case 'book': triggerReadBook(); break;
+        case 'chem': triggerChemExplosion(); break;
+        case 'glasses': gTarget = gTarget > 0.5 ? 0 : 1; break;
+        case 'sunglasses': sgTarget = sgTarget > 0.5 ? 0 : 1; break;
+        case 'hat': hatTarget = hatTarget > 0.5 ? 0 : 1; break;
+        case 'tie': tTarget = tTarget > 0.5 ? 0 : 1; break;
+        case 'teacup': teaTarget = teaTarget > 0.5 ? 0 : 1; break;
+      }
+
+      const finalReply = (parsed.reply || "نعم، أنا جاهز.").replace(/[*#]/g, '').trim();
+      chatHistory.push({ role: "user", text: userText });
+      chatHistory.push({ role: "model", text: finalReply });
+
+      touchSession();
+      busyRequest = false;
+      say(finalReply);
+    } catch(err){
+      showErr(`Network Error: ${err && err.message ? err.message : 'failed'}`);
+      busyRequest = false;
+      say("حصلت مشكلة في الاتصال بالشبكة.");
+    }
+  }
+
+  function handleSpokenText(transcript){
+    if (applySleepStateIfNeeded()) return;
+    const text = (transcript || '').trim();
+    if (!text) return;
+
+    if (!memory.robotName){
+      conversationActive = true;
+      askGemini(text, wantsCameraVision(text));
+      return;
+    }
+
+    if (!conversationActive){
+      if (isCallingRobot(text)){
+        conversationActive = true;
+        touchSession();
+        askGemini(text, wantsCameraVision(text));
+      }
+      return;
+    }
+
+    touchSession();
+    askGemini(text, wantsCameraVision(text));
+  }
+
+  async function initMediaOnce(){
+    if (permissionsInitialized) return;
+    permissionsInitialized = true;
+    if (applySleepStateIfNeeded()) return;
+
+    try {
+      if (!stream && navigator.mediaDevices && navigator.mediaDevices.getUserMedia){
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+        if (vid) vid.srcObject = stream;
+      }
+    } catch(e){
+      showErr('Camera permission not granted');
+    }
+
+    if (!memory.robotName){
+      conversationActive = true;
+      touchSession();
+      say("أهلاً بك، أنا روبوت بدون اسم، تحب تسميني إيه؟");
+    }
+  }
+
+  if ('speechSynthesis' in window){
+    window.speechSynthesis.onvoiceschanged = () => { pickMaleOrDeepVoice(); };
+  }
+
+  window.addEventListener('DOMContentLoaded', () => { initMediaOnce(); });
+  c.addEventListener('pointerdown', () => {
+    if (!permissionsInitialized){
+      initMediaOnce();
+    } else if (!isSleepingNight && !speaking && !busyRequest){
+      startRecognizerOnce();
+    }
+  });
+
+  loop();
+})();
+</script>
+</body>
+</html>
